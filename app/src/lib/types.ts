@@ -35,6 +35,15 @@ export interface LovedOne {
    * The owner can always remove what others added.
    */
   allowContributions?: boolean;
+  /**
+   * Whether people who knew them can find them by name and ask to see their page (missing means no).
+   * Whoever added them decides who gets in.
+   */
+  allowRequests?: boolean;
+  /** The viewer asked to see their page, and was let in. */
+  letIn?: boolean;
+  /** Your own loved ones only: someone asked to see their page, and you let them in. */
+  othersLetIn?: boolean;
   /** Missing for the bundled examples, which are always fine. */
   reviewStatus?: ReviewStatus;
   createdAt: number;
@@ -83,7 +92,10 @@ export interface Ism {
 }
 
 /** The fields a person fills in for a loved one. */
-export type LovedOneInput = Omit<LovedOne, 'id' | 'ownerId' | 'createdAt' | 'photoPath' | 'photoUri' | 'reviewStatus'>;
+export type LovedOneInput = Omit<
+  LovedOne,
+  'id' | 'ownerId' | 'createdAt' | 'photoPath' | 'photoUri' | 'reviewStatus' | 'letIn' | 'othersLetIn' | 'limited'
+>;
 /** The fields a person fills in for a quote or story. */
 /** A picture saved for a quote or story: where it's stored, and its size in pixels. */
 export interface SavedPicture {
@@ -102,10 +114,13 @@ export interface Settings {
   defaultScope: Scope;
 }
 
-/** The name other people see. */
+/** The name other people see, and their photo. */
 export interface Profile {
   id: string;
   displayName: string;
+  /** Where their photo is kept in storage, and a link the app can show it from. */
+  photoPath?: string;
+  photoUri?: string;
   /** Your own profile only: whether others can find you by name or in their contacts. */
   discoverable?: boolean;
   /** Whether anyone may open their profile, not only their friends and the people in their groups. */
@@ -121,6 +136,8 @@ export interface PersonResult {
   displayName: string;
   mutualFriends: number;
   relationship: Relationship;
+  photoPath?: string;
+  photoUri?: string;
 }
 
 /** A friend, or a request to be friends that hasn't been answered yet. */
@@ -131,6 +148,8 @@ export interface Friendship {
   /** True when they asked you; false when you asked them. */
   incoming: boolean;
   createdAt: number;
+  /** When it was accepted. */
+  respondedAt?: number;
 }
 
 /** What happened when you asked someone to be friends. */
@@ -170,6 +189,7 @@ export interface Like {
   userId: string;
   ismId?: string;
   lovedOneId?: string;
+  createdAt?: number;
 }
 
 export interface Comment {
@@ -185,7 +205,8 @@ export interface Comment {
 
 /** Something shared that's waiting for a reviewer: held for its words, or reported. */
 export interface ReviewItem {
-  kind: 'ism' | 'loved_one' | 'comment';
+  /** 'request': what someone wrote asking to see a loved one's page; `ownerName` is who asked. */
+  kind: 'ism' | 'loved_one' | 'comment' | 'request';
   id: string;
   lovedOneId: string;
   lovedOneName: string;
@@ -202,3 +223,38 @@ export interface ReviewItem {
   picturePath?: string;
   pictureUri?: string;
 }
+
+/**
+ * Someone asking to see one of your loved ones' pages, saying how they knew them, or someone you let in.
+ * Or, when `requesterId` is you, a page you asked to see and were let in to.
+ */
+export interface AccessRequest {
+  id: string;
+  lovedOneId: string;
+  requesterId: string;
+  /** How they knew them, in their words. */
+  note: string;
+  status: 'pending' | 'allowed';
+  createdAt: number;
+  /** When they were let in. */
+  respondedAt?: number;
+}
+
+/**
+ * How you stand with a loved one you might ask to see: you can see their page anyway ('shared'), you were
+ * let in ('allowed'), you asked ('asked', also after their family said no, which is never told), or not yet.
+ */
+export type Access = 'shared' | 'allowed' | 'asked' | 'none';
+
+/** A loved one whose family lets people who knew them ask to see their page: only whose they are. */
+export interface AskableLovedOne {
+  id: string;
+  name: string;
+  years?: string;
+  photoPath?: string;
+  photoUri?: string;
+  access: Access;
+}
+
+/** What happened when you asked to see a loved one's page. */
+export type AskResult = { result: Access | 'need_name' | 'need_note' | 'not_found' | 'too_many' };

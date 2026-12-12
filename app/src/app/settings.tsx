@@ -4,6 +4,7 @@ import { Switch, Text, View } from 'react-native';
 
 import { KeyboardScroll } from '../components/KeyboardAware';
 import { NameField } from '../components/NameField';
+import { ProfilePhotoField } from '../components/ProfilePhotoField';
 import { Button, DangerButton, ErrorNote, ScopeToggle, styles } from '../components/ui';
 import { deleteAccount, signOut } from '../lib/auth';
 import { DONATE_URL } from '../lib/config';
@@ -48,6 +49,7 @@ export default function SettingsScreen() {
       )}
 
       <Text style={styles.subheading}>About you</Text>
+      <ProfilePhotoField />
       <NameField />
       {profile ? (
         <Button
@@ -116,9 +118,9 @@ export default function SettingsScreen() {
         Everything you add is private until you share a loved one with your friends, a group or everyone. Even then,
         you can keep single quotes or stories private. The people who can see a loved one you shared can add their own
         stories and quotes, unless you turn that off, and you can remove anything they add. Shared memories and
-        comments that might hurt someone are checked by Isms before others can see them. Other people see your name,
-        never your email address. Your name always shows with your comments and likes, and with what you add to
-        someone else’s loved one.
+        comments that might hurt someone are checked by Isms before others can see them. Other people see your name and
+        photo, never your email address. Your name always shows with your comments and likes, with what you add to
+        someone else’s loved one, and when you ask to see a loved one’s page.
       </Text>
 
       {error ? <ErrorNote message={error} /> : null}

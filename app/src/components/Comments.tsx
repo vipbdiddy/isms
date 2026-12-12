@@ -34,7 +34,7 @@ export function CommentList({ target, memoryOwnerIds }: { target: Target; memory
 }
 
 function CommentRow({ comment, memoryOwnerIds }: { comment: Comment; memoryOwnerIds: readonly string[] }) {
-  const { userId, nameOf, deleteComment, reportComment } = useStore();
+  const { userId, nameOf, photoOf, deleteComment, reportComment } = useStore();
   const [confirming, setConfirming] = useState(false);
   const [reporting, setReporting] = useState(false);
   const [reported, setReported] = useState(false);
@@ -66,7 +66,7 @@ function CommentRow({ comment, memoryOwnerIds }: { comment: Comment; memoryOwner
   return (
     <View style={styles.row}>
       <Pressable onPress={() => openPerson(comment.authorId)} accessibilityRole="link" accessibilityLabel={name}>
-        <Avatar lovedOne={{ name }} size={34} />
+        <Avatar lovedOne={{ name, photoUri: photoOf(comment.authorId) }} size={34} />
       </Pressable>
       <View style={{ flex: 1, gap: 4 }}>
         <View style={styles.bubble}>

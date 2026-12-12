@@ -41,6 +41,8 @@ function Root() {
         options={{ presentation: 'fullScreenModal', animation: 'fade', headerShown: false, contentStyle: { backgroundColor: '#000' } }}
       />
       <Stack.Screen name="person/[id]" options={{ title: '' }} />
+      <Stack.Screen name="find" options={{ title: 'Find someone you knew' }} />
+      <Stack.Screen name="activity" options={{ title: 'Activity' }} />
       <Stack.Screen name="group/[id]" options={{ title: '' }} />
       <Stack.Screen name="account" options={{ presentation: 'modal', title: 'Account' }} />
       <Stack.Screen name="settings" options={{ title: 'Settings' }} />

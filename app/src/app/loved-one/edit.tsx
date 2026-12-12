@@ -40,6 +40,7 @@ function LovedOneForm({ existing, forGroup, userId }: { existing?: LovedOne; for
   const [visibility, setVisibility] = useState<Visibility>(existing?.visibility ?? (forGroup ? 'group' : 'private'));
   const [groupId, setGroupId] = useState<string | undefined>(existing?.groupId ?? forGroup);
   const [allowContributions, setAllowContributions] = useState(existing?.allowContributions !== false);
+  const [allowRequests, setAllowRequests] = useState(existing?.allowRequests === true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   // People they've said "No, this is someone else" to.
@@ -80,6 +81,8 @@ function LovedOneForm({ existing, forGroup, userId }: { existing?: LovedOne; for
       visibility,
       groupId: visibility === 'group' ? groupId : undefined,
       allowContributions,
+      // Only when it changed, so saving works the same on a database from before people could ask.
+      ...(allowRequests !== (existing?.allowRequests === true) ? { allowRequests } : {}),
     };
     setSaving(true);
     setError(undefined);
@@ -163,6 +166,23 @@ function LovedOneForm({ existing, forGroup, userId }: { existing?: LovedOne; for
           />
         </View>
       ) : null}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.md }}>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.label}>Let people who knew them ask to see this page</Text>
+          <Text style={styles.hint}>
+            Friends of {name.trim() || 'theirs'} you may not know can find them by name and ask, saying how they knew
+            them. They see only their name, years and photo until you let them in. You decide who gets in, and you can
+            change your mind.
+          </Text>
+        </View>
+        <Switch
+          value={allowRequests}
+          onValueChange={setAllowRequests}
+          trackColor={{ true: colors.accent, false: colors.border }}
+          thumbColor={colors.card}
+          accessibilityLabel="Let people who knew them ask to see this page"
+        />
+      </View>
 
       {lookalikes.length > 0 && (
         <LookalikeCard

@@ -18,18 +18,22 @@ export function sharedWithMyGroup(lovedOne: Pick<LovedOne, 'visibility' | 'group
   return lovedOne.visibility === 'group' && !!lovedOne.groupId && viewer.groupIds.has(lovedOne.groupId);
 }
 
-/** Whether a loved one's own sharing includes the viewer: everyone, the owner's friends, or the viewer's group. */
+/**
+ * Whether a loved one's own sharing includes the viewer: everyone, the owner's friends, or the viewer's
+ * group; or the viewer asked to see their page and was let in.
+ */
 function lovedOneSharedWith(lovedOne: LovedOne, viewer: Viewer): boolean {
   if (lovedOne.limited) return false;
-  if (lovedOne.visibility === 'public') return true;
+  if (lovedOne.letIn || lovedOne.visibility === 'public') return true;
   if (lovedOne.visibility === 'friends') return viewer.friendIds.has(lovedOne.ownerId);
   return sharedWithMyGroup(lovedOne, viewer);
 }
 
 /**
  * Whether someone may see a loved one: always their own; otherwise only if the family shared them
- * with everyone, with their friends and the viewer is one, or with a group the viewer is in, or (just
- * whose they are) through a quote or story shared with the viewer. Mirrors the rules in supabase/schema.sql.
+ * with everyone, with their friends and the viewer is one, or with a group the viewer is in, or let the
+ * viewer in after they asked, or (just whose they are) through a quote or story shared with the viewer.
+ * Mirrors the rules in supabase/schema.sql.
  */
 export function canSeeLovedOne(lovedOne: LovedOne, viewer: Viewer): boolean {
   if (lovedOne.ownerId === viewer.userId) return true;
@@ -99,28 +103,33 @@ export function sameSharingAsLovedOne(lovedOne: LovedOne, visibility: Ism['visib
 /** Whether anyone besides its owner could see this, if it passed review. */
 export function isShared(ism: Ism | undefined, lovedOne: LovedOne): boolean {
   if (ism?.visibility) return ism.visibility !== 'private';
-  return lovedOne.visibility !== 'private' && !ism?.keepPrivate;
+  return (lovedOne.visibility !== 'private' || !!lovedOne.othersLetIn) && !ism?.keepPrivate;
 }
 
 /**
  * Whether a loved one (and so their memories) belongs in a scope. Each scope includes the one before it:
- * "friends" adds what friends share and what's shared with your groups, "everyone" the rest.
+ * "friends" adds what friends share, what's shared with your groups and the pages you were let in to see,
+ * "everyone" the rest.
  */
 export function inScope(lovedOne: LovedOne, viewer: Viewer, scope: Scope): boolean {
   if (scope === 'everyone' || lovedOne.ownerId === viewer.userId) return true;
-  return scope === 'friends' && (viewer.friendIds.has(lovedOne.ownerId) || sharedWithMyGroup(lovedOne, viewer));
+  return (
+    scope === 'friends' &&
+    (viewer.friendIds.has(lovedOne.ownerId) || sharedWithMyGroup(lovedOne, viewer) || !!lovedOne.letIn)
+  );
 }
 
 /**
  * Whether a quote or story belongs in a scope: "mine" has your loved ones'; "friends" adds what your
- * friends add or are remembering, and what's shared with your groups; "everyone" has the rest.
+ * friends add or are remembering, what's shared with your groups, and what's on the pages you were let in
+ * to see; "everyone" has the rest.
  */
 export function ismInScope(ism: Ism, lovedOne: LovedOne, viewer: Viewer, scope: Scope): boolean {
   if (scope === 'everyone' || lovedOne.ownerId === viewer.userId) return true;
   if (scope === 'mine') return false;
   if (viewer.friendIds.has(lovedOne.ownerId) || viewer.friendIds.has(ism.ownerId)) return true;
   if (ism.visibility === 'group') return (ism.groupIds ?? []).some((g) => viewer.groupIds.has(g));
-  return !ism.visibility && sharedWithMyGroup(lovedOne, viewer);
+  return !ism.visibility && (sharedWithMyGroup(lovedOne, viewer) || !!lovedOne.letIn);
 }
 
 export function visibleIsms(isms: Ism[], lovedOnes: LovedOne[], viewer: Viewer, scope: Scope): Ism[] {

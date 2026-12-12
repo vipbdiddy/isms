@@ -39,6 +39,10 @@ create index if not exists loved_ones_public_idx on public.loved_ones (visibilit
 -- added the loved one can turn this off, and can always remove what others added.
 alter table public.loved_ones add column if not exists allow_contributions boolean not null default true;
 
+-- Whether people who knew them can find them by name and ask to see their page (see "Asking to see a
+-- loved one's page" below). Off until whoever added them turns it on.
+alter table public.loved_ones add column if not exists allow_requests boolean not null default false;
+
 -- Quotes and stories -----------------------------------------------------------
 
 create table if not exists public.isms (
@@ -110,6 +114,16 @@ alter table public.profiles add column if not exists discoverable boolean not nu
 -- Whether anyone signed in may see your name on what you share with everyone, and open your profile.
 -- When it's off, only your friends and the people in your groups can.
 alter table public.profiles add column if not exists public_profile boolean not null default false;
+
+-- Your photo: a JPEG in your own folder of the photos bucket (see loved_ones_photo_is_owners, for loved
+-- ones' photos). It shows with your name, to whoever can see your name (see "Photos" at the end).
+alter table public.profiles add column if not exists photo_path text;
+update public.profiles set photo_path = null
+where photo_path is not null and not starts_with(photo_path, id::text || '/');
+alter table public.profiles drop constraint if exists profiles_photo_is_own;
+alter table public.profiles add constraint profiles_photo_is_own
+  check (photo_path is null or starts_with(photo_path, id::text || '/'));
+create index if not exists profiles_photo_path_idx on public.profiles (photo_path) where photo_path is not null;
 
 create or replace function public.create_profile_for_new_user()
 returns trigger
@@ -393,9 +407,10 @@ as $$
       or (requester = other_id and addressee = auth.uid()));
 $$;
 
--- Find people by name. Only people who allow it, and only their name and how you're connected.
+-- Find people by name. Only people who allow it, and only their name and photo and how you're connected.
+drop function if exists public.search_people(text);
 create or replace function public.search_people(query text)
-returns table (id uuid, display_name text, mutual_friends int, relationship text)
+returns table (id uuid, display_name text, mutual_friends int, relationship text, photo_path text)
 language sql
 stable
 security definer
@@ -404,7 +419,7 @@ as $$
   with term as (
     select lower(trim(query)) as t
   )
-  select p.id, p.display_name, public.mutual_friend_count(p.id), public.relationship_with(p.id)
+  select p.id, p.display_name, public.mutual_friend_count(p.id), public.relationship_with(p.id), p.photo_path
   from public.profiles p, term
   where auth.uid() is not null
     and char_length(term.t) >= 2
@@ -426,8 +441,9 @@ create table if not exists public.contact_lookups (
 
 -- Which of your contacts use Isms. The app sends the SHA-256 of each contact's lower-case email
 -- address, never the addresses themselves, and nothing sent is kept.
+drop function if exists public.find_people_from_contacts(text[]);
 create or replace function public.find_people_from_contacts(email_hashes text[])
-returns table (id uuid, display_name text, mutual_friends int, relationship text)
+returns table (id uuid, display_name text, mutual_friends int, relationship text, photo_path text)
 language plpgsql
 security definer
 set search_path = ''
@@ -452,7 +468,7 @@ begin
   end if;
 
   return query
-  select p.id, p.display_name, public.mutual_friend_count(p.id), public.relationship_with(p.id)
+  select p.id, p.display_name, public.mutual_friend_count(p.id), public.relationship_with(p.id), p.photo_path
   from public.profiles p
   join auth.users u on u.id = p.id
   where p.id <> me
@@ -1036,11 +1052,67 @@ grant update (loved_one_id, kind, title, text, context, topics, keep_private, vi
   picture_path, picture_width, picture_height) on public.isms
   to authenticated;
 revoke update on public.loved_ones from anon, authenticated;
-grant update (name, relationship, years, about, obituary, photo_path, visibility, group_id, allow_contributions) on public.loved_ones
+grant update (name, relationship, years, about, obituary, photo_path, visibility, group_id, allow_contributions,
+  allow_requests) on public.loved_ones
   to authenticated;
+
+-- Asking to see a loved one's page -------------------------------------------------------------------
+-- Someone who knew a loved one, but not their family, can find them by name and ask to see their page,
+-- saying how they knew them, when whoever added them lets people ask (allow_requests). Whoever added
+-- the loved one lets them in, or doesn't. Saying no is final and quiet, like declining a friend request:
+-- the person who asked is never told, and can't ask again. Someone let in sees that one loved one's page
+-- as the people it's shared with do (not the family's other loved ones), until the family takes it back.
+-- Rows are only written through the functions further down ("Answering requests to see a page").
+
+create table if not exists public.access_requests (
+  id uuid primary key default gen_random_uuid(),
+  loved_one_id uuid not null references public.loved_ones (id) on delete cascade,
+  requester_id uuid not null references auth.users (id) on delete cascade,
+  -- How they knew them, in their own words. It goes through the kindness review before the family sees it.
+  note text not null check (char_length(trim(note)) between 1 and 500),
+  -- pending: waiting for an answer. allowed: let in. declined: said no, or let in and then taken back.
+  status text not null default 'pending' check (status in ('pending', 'allowed', 'declined')),
+  review_status text not null default 'ok' check (review_status in ('ok', 'pending', 'approved', 'removed')),
+  created_at timestamptz not null default now(),
+  responded_at timestamptz,
+  unique (loved_one_id, requester_id)
+);
+
+create index if not exists access_requests_requester_idx on public.access_requests (requester_id);
+
+-- Whether the signed-in person was let in to see a loved one's page. Only ever answers about the person asking.
+create or replace function public.is_let_in(loved_one uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select auth.uid() is not null and exists (
+    select 1 from public.access_requests r
+    where r.loved_one_id = loved_one and r.requester_id = auth.uid() and r.status = 'allowed'
+  );
+$$;
+
+-- Whether anyone was let in to see a loved one's page, so what's on it is shared even when the loved one
+-- is private. For the kindness review; the app can't call it.
+create or replace function public.anyone_let_in(loved_one uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select exists (select 1 from public.access_requests r where r.loved_one_id = loved_one and r.status = 'allowed');
+$$;
+
+revoke all on function public.is_let_in(uuid) from public;
+revoke all on function public.anyone_let_in(uuid) from public, anon, authenticated;
+grant execute on function public.is_let_in(uuid) to anon, authenticated;
 
 -- Reports: anyone who can see a shared quote, story, loved one or comment can report it. It's hidden
 -- from them straight away, and from everyone once three people have reported it, until a reviewer looks.
+-- The family can report what someone wrote when asking to see a loved one's page.
 create table if not exists public.reports (
   id uuid primary key default gen_random_uuid(),
   reporter_id uuid not null default auth.uid() references auth.users (id) on delete cascade,
@@ -1052,16 +1124,20 @@ create table if not exists public.reports (
 );
 
 alter table public.reports add column if not exists comment_id uuid references public.comments (id) on delete cascade;
+alter table public.reports add column if not exists request_id uuid references public.access_requests (id) on delete cascade;
 -- Each report is about one thing. (reports_check is the rule from before comments could be reported.)
 alter table public.reports drop constraint if exists reports_check;
 alter table public.reports drop constraint if exists reports_one_thing;
-alter table public.reports add constraint reports_one_thing check (num_nonnulls(ism_id, loved_one_id, comment_id) = 1);
+alter table public.reports add constraint reports_one_thing
+  check (num_nonnulls(ism_id, loved_one_id, comment_id, request_id) = 1);
 
 create unique index if not exists reports_once_per_ism on public.reports (reporter_id, ism_id) where ism_id is not null;
 create unique index if not exists reports_once_per_loved_one on public.reports (reporter_id, loved_one_id)
   where loved_one_id is not null;
 create unique index if not exists reports_once_per_comment on public.reports (reporter_id, comment_id)
   where comment_id is not null;
+create unique index if not exists reports_once_per_request on public.reports (reporter_id, request_id)
+  where request_id is not null;
 
 -- Reviewers. Added by hand in the SQL editor; the app can't read or change this list.
 create table if not exists public.admins (
@@ -1176,8 +1252,9 @@ create trigger group_members_forget_in_isms
   for each row execute function public.forget_group_in_isms();
 
 -- Whether a quote or story is shared with the signed-in person (or with nobody signed in), apart from
--- its review and reports: by its own sharing, or else like its loved one. Whoever added the loved one
--- sees what others add to them. Like is_shared_with_me, it only ever answers about the person asking.
+-- its review and reports: by its own sharing, or else like its loved one (people let in to see the
+-- loved one's page included). Whoever added the loved one sees what others add to them. Like
+-- is_shared_with_me, it only ever answers about the person asking.
 create or replace function public.ism_shared_with_me(ism_visibility text, ism_groups uuid[], author uuid, loved_one uuid)
 returns boolean
 language sql
@@ -1198,7 +1275,7 @@ as $$
             when 'public' then true
             when 'friends' then public.is_my_friend(author)
             when 'group' then exists (select 1 from unnest(ism_groups) g where public.is_group_member(g))
-            else public.is_shared_with_me(l.visibility, l.owner_id, l.group_id)
+            else public.is_shared_with_me(l.visibility, l.owner_id, l.group_id) or public.is_let_in(l.id)
           end
         )
       )
@@ -1219,6 +1296,7 @@ as $$
   where l.owner_id is distinct from auth.uid()
     and l.review_status in ('ok', 'approved')
     and not public.is_shared_with_me(l.visibility, l.owner_id, l.group_id)
+    and not public.is_let_in(l.id)
     and not exists (select 1 from public.reports r where r.reporter_id = auth.uid() and r.loved_one_id = l.id)
     and exists (
       select 1 from public.isms i
@@ -1264,7 +1342,8 @@ begin
     from public.isms i
     where i.id = target_ism;
   else
-    select l.owner_id, l.review_status, public.is_shared_with_me(l.visibility, l.owner_id, l.group_id)
+    select l.owner_id, l.review_status,
+      public.is_shared_with_me(l.visibility, l.owner_id, l.group_id) or public.is_let_in(l.id)
     into item_owner, current_status, shared_with_me
     from public.loved_ones l
     where l.id = target_loved_one;
@@ -1327,7 +1406,8 @@ begin
     where i.id = on_ism;
   elsif on_loved_one is not null then
     select l.owner_id = me or (
-        l.review_status in ('ok', 'approved') and public.is_shared_with_me(l.visibility, l.owner_id, l.group_id))
+        l.review_status in ('ok', 'approved')
+        and (public.is_shared_with_me(l.visibility, l.owner_id, l.group_id) or public.is_let_in(l.id)))
     into shared_with_me
     from public.loved_ones l
     where l.id = on_loved_one;
@@ -1348,9 +1428,11 @@ begin
 end;
 $$;
 
--- What's waiting for a reviewer: held memories and comments that are shared, and anything shared that's
--- been reported. For a comment, `context` is the quote or story it's on (empty when it's on a loved one).
--- For a quote or story, `picture_path` is its picture, if it has one.
+-- What's waiting for a reviewer: held memories and comments that are shared (with friends, a group,
+-- everyone, or people let in to see the loved one's page), and anything shared that's been reported; and
+-- what people wrote when asking to see a loved one's page, held or reported. For a comment, `context` is
+-- the quote or story it's on (empty when it's on a loved one). For a quote or story, `picture_path` is its
+-- picture, if it has one. For a request, `owner_name` is who asked.
 drop function if exists public.content_to_review();
 create or replace function public.content_to_review()
 returns table (
@@ -1386,7 +1468,7 @@ as $$
     left join public.profiles p on p.id = i.owner_id
     where public.is_admin()
       and not i.keep_private
-      and (l.visibility <> 'private' or i.visibility is not null)
+      and (l.visibility <> 'private' or i.visibility is not null or public.anyone_let_in(l.id))
       and (
         i.review_status = 'pending'
         or exists (select 1 from public.reports r where r.ism_id = i.id and r.resolved_at is null)
@@ -1402,7 +1484,7 @@ as $$
     from public.loved_ones l
     left join public.profiles p on p.id = l.owner_id
     where public.is_admin()
-      and l.visibility <> 'private'
+      and (l.visibility <> 'private' or public.anyone_let_in(l.id))
       and (
         l.review_status = 'pending'
         or exists (select 1 from public.reports r where r.loved_one_id = l.id and r.resolved_at is null)
@@ -1421,16 +1503,33 @@ as $$
     left join public.profiles p on p.id = c.author_id
     where public.is_admin()
       and not coalesce(i.keep_private, false)
-      and (l.visibility <> 'private' or i.visibility is not null)
+      and (l.visibility <> 'private' or i.visibility is not null or public.anyone_let_in(l.id))
       and (
         c.review_status = 'pending'
         or exists (select 1 from public.reports r where r.comment_id = c.id and r.resolved_at is null)
+      )
+    union all
+    select
+      'request'::text, a.id, l.id, l.name, coalesce(p.display_name, ''), null::text, a.note, null::text,
+      l.visibility, a.review_status,
+      (select count(*)::int from public.reports r where r.request_id = a.id and r.resolved_at is null),
+      array(select r.reason from public.reports r where r.request_id = a.id and r.resolved_at is null and r.reason <> ''),
+      a.created_at, null::text
+    from public.access_requests a
+    join public.loved_ones l on l.id = a.loved_one_id
+    left join public.profiles p on p.id = a.requester_id
+    where public.is_admin()
+      and (
+        a.review_status = 'pending'
+        or exists (select 1 from public.reports r where r.request_id = a.id and r.resolved_at is null)
       )
   ) waiting
   order by 13;
 $$;
 
 -- A reviewer's decision: allow it (everyone it's shared with can see it) or remove it (only its owner can).
+-- What someone wrote asking to see a page goes to the family once it's allowed; removing it ends the
+-- request, as if the family had said no.
 create or replace function public.review_content(item_kind text, item_id uuid, allow boolean)
 returns void
 language plpgsql
@@ -1450,6 +1549,13 @@ begin
   elsif item_kind = 'comment' then
     update public.comments set review_status = case when allow then 'approved' else 'removed' end where id = item_id;
     update public.reports set resolved_at = now() where comment_id = item_id and resolved_at is null;
+  elsif item_kind = 'request' then
+    update public.access_requests
+    set review_status = case when allow then 'approved' else 'removed' end,
+      status = case when allow then status else 'declined' end,
+      responded_at = case when allow or status = 'declined' then responded_at else now() end
+    where id = item_id;
+    update public.reports set resolved_at = now() where request_id = item_id and resolved_at is null;
   else
     raise exception 'Unknown kind: %', item_kind;
   end if;
@@ -1488,11 +1594,215 @@ grant execute on function public.report_comment(uuid, text) to authenticated;
 grant execute on function public.content_to_review() to authenticated;
 grant execute on function public.review_content(text, uuid, boolean) to authenticated;
 
+-- Answering requests to see a page -------------------------------------------------------------------
+-- (See "Asking to see a loved one's page" above.)
+
+-- Only loved ones whose families let people ask can be found and asked about.
+create index if not exists loved_ones_askable_idx on public.loved_ones (lower(name)) where allow_requests;
+
+-- How the signed-in person stands with a loved one they might ask about: 'shared' (they can see the page
+-- anyway), 'allowed' (let in), 'asked' (waiting, and also once the family said no, which is never told),
+-- or 'none'. For the functions below; the app can't call it.
+create or replace function public.my_access_to(loved_one uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select case
+    when public.is_shared_with_me(l.visibility, l.owner_id, l.group_id) then 'shared'
+    when r.status = 'allowed' then 'allowed'
+    when r.status is not null then 'asked'
+    else 'none'
+  end
+  from public.loved_ones l
+  left join public.access_requests r on r.loved_one_id = l.id and r.requester_id = auth.uid()
+  where l.id = loved_one;
+$$;
+
+-- Loved ones whose families let people who knew them ask to see their page, found by name (at least two
+-- letters): only their name, years and photo, and how you stand with them (see my_access_to).
+create or replace function public.find_loved_ones(query text)
+returns table (id uuid, name text, years text, photo_path text, access text)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  with term as (
+    select lower(trim(query)) as t
+  )
+  select l.id, l.name, l.years, l.photo_path, public.my_access_to(l.id)
+  from public.loved_ones l, term
+  where auth.uid() is not null
+    and char_length(term.t) >= 2
+    and l.allow_requests
+    and l.owner_id <> auth.uid()
+    and l.review_status in ('ok', 'approved')
+    and not exists (select 1 from public.reports r where r.reporter_id = auth.uid() and r.loved_one_id = l.id)
+    and strpos(lower(l.name), term.t) > 0
+  order by starts_with(lower(l.name), term.t) desc, l.name
+  limit 20;
+$$;
+
+-- The same for one loved one, for someone who followed a link to their page or saw one of their quotes
+-- or stories. Nothing when they can't be asked about.
+create or replace function public.loved_one_to_ask(target uuid)
+returns table (id uuid, name text, years text, photo_path text, access text)
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select l.id, l.name, l.years, l.photo_path, public.my_access_to(l.id)
+  from public.loved_ones l
+  where l.id = target
+    and auth.uid() is not null
+    and l.allow_requests
+    and l.owner_id <> auth.uid()
+    and l.review_status in ('ok', 'approved')
+    and not exists (select 1 from public.reports r where r.reporter_id = auth.uid() and r.loved_one_id = l.id);
+$$;
+
+-- Ask to see a loved one's page, saying how you knew them. At most 10 requests a day. The answer says
+-- 'asked' (also when you'd asked before), or how you already stand ('shared' or 'allowed'), or why not.
+create or replace function public.ask_to_see(target uuid, how_i_knew_them text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+  note text := left(regexp_replace(coalesce(how_i_knew_them, ''), '^\s+|\s+$', '', 'g'), 500);
+  standing text;
+begin
+  if me is null then
+    raise exception 'Sign in first';
+  end if;
+  -- The family needs to know who's asking.
+  if not public.i_have_a_name() then
+    return jsonb_build_object('result', 'need_name');
+  end if;
+  if note = '' then
+    return jsonb_build_object('result', 'need_note');
+  end if;
+
+  select a.access into standing from public.loved_one_to_ask(target) a;
+  if standing is null then
+    return jsonb_build_object('result', 'not_found');
+  elsif standing <> 'none' then
+    return jsonb_build_object('result', standing);
+  end if;
+
+  if (select count(*) from public.access_requests r
+      where r.requester_id = me and r.created_at > now() - interval '1 day') >= 10 then
+    return jsonb_build_object('result', 'too_many');
+  end if;
+
+  insert into public.access_requests (loved_one_id, requester_id, note, review_status)
+  values (target, me, note, case when public.might_be_hurtful(note) then 'pending' else 'ok' end)
+  on conflict (loved_one_id, requester_id) do nothing;
+  return jsonb_build_object('result', 'asked');
+end;
+$$;
+
+-- Whoever added a loved one lets someone in to see their page, or doesn't; or takes back letting them in.
+-- Either way, saying no is final, and they're never told.
+create or replace function public.answer_access_request(target_request uuid, allow boolean)
+returns void
+language sql
+security definer
+set search_path = ''
+as $$
+  update public.access_requests r
+  set status = case when allow then 'allowed' else 'declined' end, responded_at = now()
+  where r.id = target_request
+    and (r.status = 'pending' or (r.status = 'allowed' and not allow))
+    and r.review_status in ('ok', 'approved')
+    and exists (select 1 from public.loved_ones l where l.id = r.loved_one_id and l.owner_id = auth.uid());
+$$;
+
+-- Report what someone wrote asking to see your loved one's page. It ends the request, as saying no does,
+-- and someone at Isms takes a look.
+create or replace function public.report_request(target_request uuid, why text)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  me uuid := auth.uid();
+begin
+  if me is null then
+    raise exception 'Sign in first';
+  end if;
+  if not exists (
+    select 1 from public.access_requests r
+    join public.loved_ones l on l.id = r.loved_one_id
+    where r.id = target_request and l.owner_id = me and r.status <> 'declined' and r.review_status in ('ok', 'approved')
+  ) then
+    raise exception 'Nothing to report';
+  end if;
+  update public.access_requests set status = 'declined', responded_at = now() where id = target_request;
+  insert into public.reports (reporter_id, request_id, reason)
+  values (me, target_request, left(trim(coalesce(why, '')), 500))
+  on conflict do nothing;
+end;
+$$;
+
+revoke all on function public.my_access_to(uuid) from public, anon, authenticated;
+revoke all on function public.find_loved_ones(text) from public, anon;
+revoke all on function public.loved_one_to_ask(uuid) from public, anon;
+revoke all on function public.ask_to_see(uuid, text) from public, anon;
+revoke all on function public.answer_access_request(uuid, boolean) from public, anon;
+revoke all on function public.report_request(uuid, text) from public, anon;
+grant execute on function public.find_loved_ones(text) to authenticated;
+grant execute on function public.loved_one_to_ask(uuid) to authenticated;
+grant execute on function public.ask_to_see(uuid, text) to authenticated;
+grant execute on function public.answer_access_request(uuid, boolean) to authenticated;
+grant execute on function public.report_request(uuid, text) to authenticated;
+
+-- Activity ------------------------------------------------------------------------------------------
+-- When each person last looked at their activity (comments, likes, requests and the like), so the app can
+-- count what's new on any of their phones and computers. The app works out the activity itself, from
+-- what the person can see.
+
+create table if not exists public.activity_seen (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  seen_at timestamptz not null default now()
+);
+
+-- The signed-in person looked at their activity just now (by the database's clock, not the phone's).
+create or replace function public.mark_activity_seen()
+returns timestamptz
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  seen timestamptz;
+begin
+  if auth.uid() is null then
+    raise exception 'Sign in first';
+  end if;
+  insert into public.activity_seen as a (user_id, seen_at) values (auth.uid(), now())
+  on conflict (user_id) do update set seen_at = excluded.seen_at
+  returning a.seen_at into seen;
+  return seen;
+end;
+$$;
+
+revoke all on function public.mark_activity_seen() from public, anon;
+grant execute on function public.mark_activity_seen() to authenticated;
+
 -- Who can see what ----------------------------------------------------------------
 -- Same rule as canSee() in src/lib/advice.ts: you see everything of your own; other people's
 -- loved ones when they're shared with everyone, with friends and you're their friend, or with a
--- group you're in; never a quote or story kept private; nothing waiting for or removed by a
--- reviewer; and nothing you reported. Likes and comments go with what they're on.
+-- group you're in, or when you were let in to see their page; never a quote or story kept private;
+-- nothing waiting for or removed by a reviewer; and nothing you reported. Likes and comments go with
+-- what they're on.
 
 alter table public.loved_ones enable row level security;
 alter table public.isms enable row level security;
@@ -1506,6 +1816,8 @@ alter table public.groups enable row level security;
 alter table public.group_members enable row level security;
 alter table public.likes enable row level security;
 alter table public.comments enable row level security;
+alter table public.access_requests enable row level security;
+alter table public.activity_seen enable row level security;
 
 drop policy if exists "read own or shared loved ones" on public.loved_ones;
 create policy "read own or shared loved ones" on public.loved_ones
@@ -1514,7 +1826,7 @@ create policy "read own or shared loved ones" on public.loved_ones
     owner_id = auth.uid()
     or (
       review_status in ('ok', 'approved')
-      and public.is_shared_with_me(visibility, owner_id, group_id)
+      and (public.is_shared_with_me(visibility, owner_id, group_id) or public.is_let_in(id))
       and not exists (
         select 1 from public.reports r where r.reporter_id = auth.uid() and r.loved_one_id = loved_ones.id
       )
@@ -1594,10 +1906,11 @@ create policy "manage own saved" on public.saved_isms
   using (user_id = auth.uid())
   with check (user_id = auth.uid());
 
--- You can see your own profile, and the names of: people you're friends with or have a request open
--- with; people in your groups; anyone whose comments or likes you can see, or quotes and stories they
--- added to someone else's loved one (their name shows with them); and people with a public profile,
--- once something of theirs is shared with you.
+-- You can see your own profile, and the names (and photos) of: people you're friends with or have a
+-- request open with; people in your groups; anyone whose comments or likes you can see, or quotes and
+-- stories they added to someone else's loved one (their name shows with them); people asking to see your
+-- loved ones' pages, or let in to see them; and people with a public profile, once something of theirs is
+-- shared with you.
 -- Finding other people goes through search_people and find_people_from_contacts instead.
 drop policy if exists "read own and connected profiles" on public.profiles;
 drop policy if exists "read profiles you may see" on public.profiles;
@@ -1613,18 +1926,45 @@ create policy "read profiles you may see" on public.profiles
       select 1 from public.isms i join public.loved_ones l on l.id = i.loved_one_id
       where i.owner_id = profiles.id and l.owner_id <> profiles.id
     )
+    -- The rules for requests apply to this lookup too: only requests to see your own loved ones' pages.
+    or exists (select 1 from public.access_requests r where r.requester_id = profiles.id)
     or (public_profile and exists (select 1 from public.loved_ones l where l.owner_id = profiles.id))
     or (public_profile and exists (select 1 from public.isms i where i.owner_id = profiles.id))
   );
 
--- You can change your own name, whether people can find you and whether your profile is public, and nothing else.
+-- You can change your own name and photo, whether people can find you and whether your profile is public,
+-- and nothing else.
 drop policy if exists "change own name" on public.profiles;
 create policy "change own name" on public.profiles
   for update to authenticated
   using (id = auth.uid())
   with check (id = auth.uid());
 revoke update on public.profiles from anon, authenticated;
-grant update (display_name, discoverable, public_profile) on public.profiles to authenticated;
+grant update (display_name, discoverable, public_profile, photo_path) on public.profiles to authenticated;
+
+-- Requests to see your loved ones' pages, waiting for your answer, and the people you let in. What
+-- someone wrote waits for the kindness review before you see it. Someone who asked only sees that they
+-- were let in: to them, a request that's waiting looks the same as one that was declined (my_access_to).
+-- Requests change only through the functions above.
+drop policy if exists "see requests to see own loved ones" on public.access_requests;
+create policy "see requests to see own loved ones" on public.access_requests
+  for select to authenticated
+  using (
+    (requester_id = auth.uid() and status = 'allowed')
+    or (
+      status <> 'declined'
+      and review_status in ('ok', 'approved')
+      and exists (select 1 from public.loved_ones l where l.id = access_requests.loved_one_id and l.owner_id = auth.uid())
+    )
+  );
+revoke insert, update, delete on public.access_requests from anon, authenticated;
+
+-- When you last looked at your activity. It changes only through mark_activity_seen.
+drop policy if exists "see own activity seen" on public.activity_seen;
+create policy "see own activity seen" on public.activity_seen
+  for select to authenticated
+  using (user_id = auth.uid());
+revoke insert, update, delete on public.activity_seen from anon, authenticated;
 
 -- Your friends and open requests. Declined requests are hidden from both people.
 drop policy if exists "see own friendships" on public.friendships;
@@ -1727,9 +2067,40 @@ create policy "remove own comments or comments on own memories" on public.commen
 -- Photos ------------------------------------------------------------------------------
 -- A private bucket: the app asks for short-lived links, and only for photos the person may see.
 -- Each person uploads into a folder named after their user id. A loved one only ever opens a photo
--- from its own owner's folder, whatever it points at (see loved_ones_photo_is_owners above), and a
--- quote or story a picture from its author's. The bucket also holds the pictures with quotes and
--- stories, which go to whoever can see them.
+-- from its own owner's folder, whatever it points at (see loved_ones_photo_is_owners above), a quote or
+-- story a picture from its author's, and a person their own. The bucket also holds the pictures with
+-- quotes and stories, which go to whoever can see them, and people's own photos, which go with their name.
+
+-- Whether a photo is one anyone signed in may see: of someone who lets people find them (it shows when
+-- they're searched for), or of a loved one whose family lets people who knew them find them and ask to
+-- see their page.
+create or replace function public.findable_photo(path text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $$
+  select auth.uid() is not null and (
+    exists (
+      select 1 from public.profiles p
+      where p.photo_path = path
+        and starts_with(path, p.id::text || '/')
+        and p.discoverable
+        and trim(p.display_name) <> ''
+    )
+    or exists (
+      select 1 from public.loved_ones l
+      where l.photo_path = path
+        and starts_with(path, l.owner_id::text || '/')
+        and l.allow_requests
+        and l.review_status in ('ok', 'approved')
+    )
+  );
+$$;
+
+revoke all on function public.findable_photo(text) from public;
+grant execute on function public.findable_photo(text) to anon, authenticated;
 
 insert into storage.buckets (id, name, public)
 values ('photos', 'photos', false)
@@ -1750,7 +2121,7 @@ create policy "read own or shared photos" on storage.objects
         where l.photo_path = storage.objects.name
           and (storage.foldername(storage.objects.name))[1] = l.owner_id::text
           and l.review_status in ('ok', 'approved')
-          and public.is_shared_with_me(l.visibility, l.owner_id, l.group_id)
+          and (public.is_shared_with_me(l.visibility, l.owner_id, l.group_id) or public.is_let_in(l.id))
       )
       or exists (
         select 1 from public.loved_ones_seen_through_memories() s
@@ -1765,6 +2136,13 @@ create policy "read own or shared photos" on storage.objects
           and (storage.foldername(storage.objects.name))[1] = i.owner_id::text
       )
       or public.picture_to_review(storage.objects.name)
+      -- A person's photo, to whoever can see their name: the rules for profiles apply to this lookup too.
+      or exists (
+        select 1 from public.profiles p
+        where p.photo_path = storage.objects.name
+          and (storage.foldername(storage.objects.name))[1] = p.id::text
+      )
+      or public.findable_photo(storage.objects.name)
     )
   );
 
@@ -1785,8 +2163,9 @@ create policy "remove own photos" on storage.objects
 
 -- Deleting an account ----------------------------------------------------------------
 -- Lets a signed-in person delete their own account. Their loved ones, quotes, stories, saved memories,
--- likes, comments, profile, friendships, groups and reports go with it (the tables cascade); loved
--- ones other people shared with their groups become private again. The app removes their photos first.
+-- likes, comments, profile, friendships, groups, requests to see pages and reports go with it (the tables
+-- cascade); loved ones other people shared with their groups become private again. The app removes their
+-- photos first.
 
 create or replace function public.delete_my_account()
 returns void

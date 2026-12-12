@@ -41,6 +41,7 @@ export default function PersonScreen() {
     userId,
     profile,
     nameOf,
+    photoOf,
     knows,
     friendships,
     lovedOnes,
@@ -119,7 +120,7 @@ export default function PersonScreen() {
       refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} tintColor={colors.accent} />}>
       <Stack.Screen options={{ title: me ? 'Your profile' : name || 'Profile' }} />
       <View style={local.header}>
-        <Avatar lovedOne={{ name: name || '?' }} size={96} />
+        <Avatar lovedOne={{ name: name || '?', photoUri: photoOf(id) }} size={96} />
         <Text style={local.name}>{name || 'Someone'}</Text>
         {together.length > 0 && !me ? (
           <Text style={[styles.muted, { textAlign: 'center' }]}>

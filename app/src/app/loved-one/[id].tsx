@@ -3,6 +3,8 @@ import { Stack, router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { PageRequests } from '../../components/AccessRequests';
+import { AskToSeeById } from '../../components/AskToSee';
 import { Avatar } from '../../components/Avatar';
 import { IsmCard } from '../../components/IsmCard';
 import { LikeButton, LikedBy } from '../../components/Reactions';
@@ -16,13 +18,17 @@ import { useStore } from '../../lib/store';
 import { cardStyle, colors, space } from '../../lib/theme';
 import type { Group, Ism, KindFilter, Visibility } from '../../lib/types';
 
-/** Who can see your own loved one, said on their page. */
-function ownStatus(visibility: Visibility, group: Group | undefined) {
+/** Who can see your own loved one, said on their page. `letIn` is how many people you let in. */
+function ownStatus(visibility: Visibility, group: Group | undefined, letIn: number) {
+  const them = letIn === 1 ? 'the person' : `the ${letIn} people`;
+  const andThem = letIn ? ` So can ${them} you let in.` : '';
   switch (visibility) {
     case 'private':
-      return 'Private. Only you can see their quotes and stories.';
+      return letIn
+        ? `Private. Only you and ${them} you let in can see their quotes and stories.`
+        : 'Private. Only you can see their quotes and stories.';
     case 'friends':
-      return 'Shared with your friends. They can see their quotes and stories.';
+      return `Shared with your friends. They can see their quotes and stories.${andThem}`;
     case 'group':
       return group ? (
         <>
@@ -30,10 +36,10 @@ function ownStatus(visibility: Visibility, group: Group | undefined) {
           <Text style={{ fontWeight: '700', color: colors.accent }} onPress={() => openGroup(group.id)}>
             {group.name}
           </Text>
-          . Everyone in the group can see their quotes and stories.
+          . Everyone in the group can see their quotes and stories.{andThem}
         </>
       ) : (
-        'Shared with a group.'
+        `Shared with a group.${andThem}`
       );
     case 'public':
       return 'Shared with everyone. Anyone using Isms can see their quotes and stories.';
@@ -45,7 +51,7 @@ const OBITUARY_PREVIEW_LINES = 5;
 
 export default function LovedOneScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
-  const { getLovedOne, getGroup, isms, userId, viewer, report, commentsOn, loaded } = useStore();
+  const { getLovedOne, getGroup, isms, userId, viewer, report, commentsOn, letInTo, loaded } = useStore();
   const [kind, setKind] = useState<KindFilter>('all');
   const [obituaryOpen, setObituaryOpen] = useState(false);
   const [reporting, setReporting] = useState(false);
@@ -70,7 +76,17 @@ export default function LovedOneScreen() {
         </Empty>
       );
     }
-    return <Empty title="We couldn’t find this person. They may not be shared with you." />;
+    // Not shared with them, but their family may let people who knew them ask.
+    return (
+      <ScrollView style={styles.screen} contentContainerStyle={styles.content}>
+        <AskToSeeById
+          id={id}
+          intro="Their page isn’t shared with you. If you knew them, you can ask their family to see it."
+          fallback={<Empty title="We couldn’t find this person. They may not be shared with you." />}
+          loading={<Empty title="Loading…" />}
+        />
+      </ScrollView>
+    );
   }
 
   const mine = lovedOne.ownerId === userId;
@@ -112,16 +128,31 @@ export default function LovedOneScreen() {
         <Text style={styles.muted}>{[lovedOne.relationship, lovedOne.years].filter(Boolean).join(' · ')}</Text>
         {lovedOne.about ? <Text style={[styles.body, { textAlign: 'center' }]}>{lovedOne.about}</Text> : null}
         {mine ? (
-          <Text style={[styles.muted, { textAlign: 'center' }]}>{ownStatus(lovedOne.visibility, group)}</Text>
+          <Text style={[styles.muted, { textAlign: 'center' }]}>
+            {ownStatus(lovedOne.visibility, group, letInTo(lovedOne.id).length)}
+            {lovedOne.allowRequests && lovedOne.visibility !== 'public'
+              ? ' People who knew them can find them by name and ask to see this page.'
+              : ''}
+          </Text>
         ) : example ? (
           <Text style={[styles.muted, { textAlign: 'center' }]}>An example.</Text>
         ) : limited ? (
           <Text style={[styles.muted, { textAlign: 'center' }]}>You’re seeing what’s been shared with you.</Text>
         ) : (
-          <SharedBy lovedOne={lovedOne} after="." style={{ ...styles.muted, textAlign: 'center' }} />
+          <SharedBy
+            lovedOne={lovedOne}
+            after={lovedOne.letIn ? ', who let you in.' : '.'}
+            style={{ ...styles.muted, textAlign: 'center' }}
+          />
         )}
         {canReport && !reporting ? <TextButton title="Report" color={colors.muted} onPress={() => setReporting(true)} /> : null}
       </View>
+      {limited && userId ? (
+        <AskToSeeById
+          id={lovedOne.id}
+          intro={`If you knew ${firstName}, you can ask their family to see all of their page.`}
+        />
+      ) : null}
       {example || limited ? null : (
         <View style={{ gap: space.xs }}>
           <View style={local.reactions}>
@@ -166,6 +197,7 @@ export default function LovedOneScreen() {
           ) : null}
         </View>
       ) : null}
+      {mine ? <PageRequests lovedOne={lovedOne} /> : null}
 
       <Text style={styles.subheading}>
         Their stories and sayings{theirs.length ? ` (${theirs.length})` : ''}
