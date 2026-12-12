@@ -20,8 +20,12 @@ export interface PickedPhoto {
   height: number;
 }
 
-/** Longest side, in pixels, of a loved one's photo (shown small) and of a picture with a memory. */
+/**
+ * Longest side, in pixels, of a loved one's photo (shown small), of a person's own photo (shown smaller
+ * still, often in lists) and of a picture with a memory.
+ */
 const PHOTO_LONGEST = 1024;
+export const PROFILE_PHOTO_LONGEST = 512;
 const PICTURE_LONGEST = 1600;
 
 /**
@@ -49,10 +53,10 @@ async function shrink(uri: string, longest: number, noun: 'photo' | 'picture'): 
 }
 
 /** Let the person pick a square photo. Returns undefined if they cancel. */
-export async function pickPhoto(): Promise<PickedPhoto | undefined> {
+export async function pickPhoto(longest = PHOTO_LONGEST): Promise<PickedPhoto | undefined> {
   const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: true, aspect: [1, 1] });
   if (result.canceled) return undefined;
-  return shrink(result.assets[0].uri, PHOTO_LONGEST, 'photo');
+  return shrink(result.assets[0].uri, longest, 'photo');
 }
 
 /** Let the person pick a picture, whatever its shape. Returns undefined if they cancel. */

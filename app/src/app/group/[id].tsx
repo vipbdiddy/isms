@@ -50,6 +50,7 @@ export default function GroupScreen() {
     getGroup,
     membersOf,
     nameOf,
+    photoOf,
     friendships,
     lovedOnes,
     isms,
@@ -198,6 +199,7 @@ export default function GroupScreen() {
       <PersonRow
         key={m.userId}
         personId={you ? undefined : m.userId}
+        photoUri={you ? photoOf(m.userId) : undefined}
         name={you ? `${nameOf(m.userId) || 'You'} (you)` : nameOf(m.userId)}
         note={note}
         action={

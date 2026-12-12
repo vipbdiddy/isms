@@ -9,13 +9,19 @@ import { cardStyle, colors, radius, space } from '../lib/theme';
 import { timeAgo } from '../lib/time';
 import type { ReviewItem } from '../lib/types';
 
-const KIND_LABELS = { ism: 'Quote or story', loved_one: 'Loved one', comment: 'Comment' } as const;
+const KIND_LABELS = {
+  ism: 'Quote or story',
+  loved_one: 'Loved one',
+  comment: 'Comment',
+  request: 'Asking to see a page',
+} as const;
 
 const SHARED_WITH = { private: 'nobody', friends: 'their friends', group: 'a group', public: 'everyone' } as const;
 
 /** "About Grandma Jo · shared by Ann with everyone", or for a comment, who wrote it and where. */
 function whose(item: ReviewItem) {
   const who = item.ownerName || 'someone';
+  if (item.kind === 'request') return `${who} asked to see ${item.lovedOneName}’s page, saying how they knew them`;
   if (item.kind === 'comment') {
     return `By ${who} on ${item.context ? `a memory of ${item.lovedOneName}` : `${item.lovedOneName}’s page`}, shared with ${SHARED_WITH[item.visibility]}`;
   }
@@ -67,7 +73,8 @@ export default function ReviewScreen() {
       <Text style={styles.muted}>
         These are shared with friends, a group or everyone, and only whoever wrote them can see them until you decide.
         Allow anything kind or harmless. Remove anything that could hurt, accuse or embarrass someone, even if it’s true,
-        and any picture that isn’t right for everyone to see.
+        and any picture that isn’t right for everyone to see. What people write asking to see a loved one’s page only
+        goes to the family; removing it ends their request.
       </Text>
       {error ? <ErrorNote message={error} /> : null}
       {items?.length === 0 ? (

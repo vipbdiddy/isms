@@ -3,6 +3,7 @@ import type { Session } from '@supabase/supabase-js';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 
+import { activity as workOutActivity, unreadCount, type Activity } from './activity';
 import type { Viewer } from './advice';
 import * as db from './db';
 import { contactEmailHashes } from './contacts';
@@ -12,6 +13,9 @@ import { COMMUNITY_OWNER, SEED_ISMS, SEED_LOVED_ONES } from './seed';
 import { byTarget, knowsSharer, targetKey, type Circle } from './social';
 import { supabase } from './supabase';
 import type {
+  AccessRequest,
+  AskableLovedOne,
+  AskResult,
   Comment,
   CreateGroupResult,
   FriendRequestResult,
@@ -42,6 +46,9 @@ const STALE_AFTER_MS = 60_000;
 
 /** How long a reported memory stays on screen (showing a thank-you) before it disappears. */
 const REPORTED_FADE_MS = 4000;
+
+/** Before someone first looks at their activity, what happened in these last few days counts as new. */
+const NEW_FOR_FIRST_LOOK_MS = 3 * 24 * 60 * 60 * 1000;
 
 const isExample = (id: string) => id.startsWith('seed-');
 
@@ -91,6 +98,8 @@ interface Store {
   viewer: Viewer;
   /** The name of someone you may see, or '' when it isn't known. */
   nameOf: (userId: string) => string;
+  /** A link to someone's photo, when they have one and you may see it. */
+  photoOf: (userId: string) => string | undefined;
   /**
    * Whether you may open someone's profile and see their name on what they share: yourself, your friends,
    * the people in your groups, and anyone with a public profile.
@@ -153,6 +162,8 @@ interface Store {
   /** Unfriend someone, or take back a request you sent. */
   removeFriend: (otherId: string) => Promise<void>;
   setMyName: (name: string) => Promise<void>;
+  /** A new photo of you, or null to take yours off. */
+  setMyPhoto: (photo: PickedPhoto | null) => Promise<void>;
   setDiscoverable: (discoverable: boolean) => Promise<void>;
   setPublicProfile: (publicProfile: boolean) => Promise<void>;
   /** Report someone else's quote, story or loved one; it disappears for you right away. */
@@ -160,6 +171,29 @@ interface Store {
   /** Reviewers only. */
   loadReviewItems: () => Promise<ReviewItem[]>;
   review: (item: ReviewItem, allow: boolean) => Promise<void>;
+
+  /** People asking to see your loved one's page, newest first. */
+  requestsFor: (lovedOneId: string) => AccessRequest[];
+  /** The people you let in to see your loved one's page, newest first. */
+  letInTo: (lovedOneId: string) => AccessRequest[];
+  /** Let someone in to see your loved one's page, or not; or stop letting them in. */
+  answerAccessRequest: (request: AccessRequest, allow: boolean) => Promise<void>;
+  /** Report what someone wrote when they asked. It ends their request, as saying no does. */
+  reportRequest: (request: AccessRequest, reason: string) => Promise<void>;
+  /** Loved ones whose families let people who knew them ask to see their page, by name. */
+  findLovedOnes: (query: string) => Promise<AskableLovedOne[]>;
+  /** One loved one you might ask to see, or undefined when their family doesn't let people ask. */
+  lovedOneToAsk: (id: string) => Promise<AskableLovedOne | undefined>;
+  askToSee: (lovedOneId: string, howIKnewThem: string) => Promise<AskResult>;
+
+  /** What waits for your answer, and what happened lately. */
+  activity: Activity;
+  /** How many of those are new since you last looked, or wait for your answer. */
+  unreadActivity: number;
+  /** When you last looked at your activity; before your first look, a few days ago. */
+  activitySeenAt: number;
+  /** You're looking at your activity now. */
+  markActivitySeen: () => Promise<void>;
 }
 
 const StoreContext = createContext<Store | null>(null);
@@ -186,8 +220,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [groupMembers, setGroupMembers] = useState<GroupMember[]>([]);
   const [likes, setLikes] = useState<Like[]>([]);
   const [comments, setComments] = useState<Comment[]>([]);
-  // Names of people found by search or in contacts, who may not be among `profiles`.
+  const [accessRequests, setAccessRequests] = useState<AccessRequest[]>([]);
+  const [activitySeenAt, setActivitySeenAt] = useState<number>();
+  // Names and photos of people found by search or in contacts, who may not be among `profiles`.
   const [foundNames, setFoundNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const [foundPhotos, setFoundPhotos] = useState<ReadonlyMap<string, string>>(new Map());
   const userId = session?.user.id ?? '';
 
   // Settings, example hearts and the sign-in all come from the device first.
@@ -221,6 +258,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return list.map((i) => (i.picturePath ? { ...i, pictureUri: links.get(i.picturePath) } : i));
   }, []);
 
+  // People's own photos, and loved ones found to ask about.
+  const withPeoplePhotos = useCallback(async <T extends { photoPath?: string; photoUri?: string }>(list: T[]) => {
+    const links = await photoLinks(list.flatMap((p) => (p.photoPath ? [p.photoPath] : [])));
+    return list.map((p): T => (p.photoPath ? { ...p, photoUri: links.get(p.photoPath) } : p));
+  }, []);
+
   // Only the newest load may update the screen, so a slow one from before a sign-out can't win.
   const latestLoad = useRef(0);
   const lastLoadedAt = useRef(0);
@@ -251,6 +294,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         ...data.comments.map((c) => c.authorId),
         ...(friends?.friendships.map((f) => f.otherId) ?? []),
         ...(friends?.groupMembers.flatMap((m) => (m.invitedBy ? [m.userId, m.invitedBy] : [m.userId])) ?? []),
+        ...data.accessRequests.map((r) => r.requesterId),
       ]);
       people.delete(userId);
       const namesLoad = userId
@@ -259,10 +303,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             return [];
           })
         : Promise.resolve([]);
-      const [withLinks, ismsWithLinks, others] = await Promise.all([
-        withPhotos(data.lovedOnes),
+      // Your loved ones someone was let in to see: what's shared on them gets a look from a reviewer first.
+      const lettingIn = new Set(
+        data.accessRequests.filter((r) => r.requesterId !== userId && r.status === 'allowed').map((r) => r.lovedOneId),
+      );
+      const lovedOnesLoaded = data.lovedOnes.map((l) =>
+        l.ownerId === userId && lettingIn.has(l.id) ? { ...l, othersLetIn: true } : l,
+      );
+      const [withLinks, ismsWithLinks, others, [me]] = await Promise.all([
+        withPhotos(lovedOnesLoaded),
         withPictures(data.isms),
-        namesLoad,
+        namesLoad.then(withPeoplePhotos),
+        withPeoplePhotos(friends?.me ? [friends.me] : []),
       ]);
       const waiting = friends?.isAdmin
         ? await db.contentToReview().then(
@@ -280,10 +332,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setSavedIds(data.savedIsmIds);
       setLikes(data.likes);
       setComments(data.comments);
+      setAccessRequests(data.accessRequests);
       setLoadError(undefined);
       setProfiles(others);
       if (friends) {
-        setProfile(friends.me);
+        setProfile(me ?? null);
+        setActivitySeenAt(friends.activitySeenAt);
         setFriendships(friends.friendships);
         setGroupList(friends.groups);
         setGroupMembers(friends.groupMembers);
@@ -304,7 +358,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setLoaded(true);
       }
     }
-  }, [userId, withPhotos, withPictures]);
+  }, [userId, withPhotos, withPictures, withPeoplePhotos]);
 
   // Coming back to the app after a while picks up what friends shared in the meantime.
   useEffect(() => {
@@ -334,7 +388,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     setGroupMembers([]);
     setLikes([]);
     setComments([]);
+    setAccessRequests([]);
+    setActivitySeenAt(undefined);
     setFoundNames(new Map());
+    setFoundPhotos(new Map());
     setFriendsError(undefined);
     setIsAdmin(false);
     setReviewCount(0);
@@ -392,15 +449,53 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const store = useMemo<Store>(() => {
     const allLovedOnes = [...lovedOnes, ...SEED_LOVED_ONES];
     const byId = new Map(allLovedOnes.map((l) => [l.id, l]));
+    const groupsById = new Map(groupList.map((g) => [g.id, g]));
     const names = new Map(profiles.map((p) => [p.id, p.displayName.trim()]));
     if (profile) names.set(profile.id, profile.displayName.trim());
     const nameOf = (id: string) => names.get(id) ?? foundNames.get(id) ?? '';
-    const remember = (found: PersonResult[]) => {
-      if (found.length) setFoundNames((known) => new Map([...known, ...found.map((p): [string, string] => [p.id, p.displayName])]));
-      return found;
+    const photos = new Map(profiles.flatMap((p): [string, string][] => (p.photoUri ? [[p.id, p.photoUri]] : [])));
+    const photoOf = (id: string) =>
+      id === profile?.id ? profile.photoUri : (photos.get(id) ?? foundPhotos.get(id));
+    /** Keeps the names and photos of people found, and gives them back with links to their photos. */
+    const remember = async (found: PersonResult[]) => {
+      const withLinks = await withPeoplePhotos(found);
+      if (withLinks.length) {
+        setFoundNames((known) => new Map([...known, ...withLinks.map((p): [string, string] => [p.id, p.displayName])]));
+        setFoundPhotos(
+          (known) => new Map([...known, ...withLinks.flatMap((p): [string, string][] => (p.photoUri ? [[p.id, p.photoUri]] : []))]),
+        );
+      }
+      return withLinks;
     };
+    const myLovedOneIds = new Set(lovedOnes.filter((l) => l.ownerId === userId).map((l) => l.id));
+    const requestsTo = (lovedOneId: string, status: AccessRequest['status']) =>
+      myLovedOneIds.has(lovedOneId)
+        ? accessRequests.filter((r) => r.lovedOneId === lovedOneId && r.requesterId !== userId && r.status === status)
+        : [];
+    const groupInvites = groupMembers
+      .filter((m) => m.userId === userId && m.status === 'invited' && groupsById.has(m.groupId))
+      .map((m) => ({ group: groupsById.get(m.groupId)!, invitedBy: m.invitedBy, createdAt: m.createdAt }));
+    const activity = workOutActivity({
+      userId,
+      nameOf,
+      lovedOnes: allLovedOnes,
+      isms,
+      comments,
+      likes,
+      friendships,
+      groupInvites: groupInvites.map((i) => ({
+        groupId: i.group.id,
+        groupName: i.group.name,
+        invitedBy: i.invitedBy,
+        createdAt: i.createdAt,
+      })),
+      accessRequests,
+      reviewCount,
+      now: Date.now(),
+    });
+    // Before the first look, the last few days count as new.
+    const seenAt = activitySeenAt ?? (userId ? Date.now() - NEW_FOR_FIRST_LOOK_MS : Date.now());
     const knows = (id: string) => knowsSharer(id, circle);
-    const groupsById = new Map(groupList.map((g) => [g.id, g]));
     const changedHere = () => {
       localChanges.current += 1;
     };
@@ -414,7 +509,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const replaceLovedOne = async (updated: LovedOne) => {
       const [withPhoto] = await withPhotos([updated]);
       changedHere();
-      setLovedOnes((list) => list.map((l) => (l.id === updated.id ? withPhoto : l)));
+      // Who was let in to see them hasn't changed.
+      setLovedOnes((list) =>
+        list.map((l) => (l.id === updated.id ? { ...withPhoto, letIn: l.letIn, othersLetIn: l.othersLetIn } : l)),
+      );
     };
 
     return {
@@ -436,6 +534,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       friendIds,
       viewer,
       nameOf,
+      photoOf,
       knows,
       sharedBy: (ownerId) => {
         if (ownerId === userId) return undefined;
@@ -444,9 +543,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return 'Shared by their family';
       },
       groups: groupList.filter((g) => groupIds.has(g.id)),
-      groupInvites: groupMembers
-        .filter((m) => m.userId === userId && m.status === 'invited' && groupsById.has(m.groupId))
-        .map((m) => ({ group: groupsById.get(m.groupId)!, invitedBy: m.invitedBy, createdAt: m.createdAt })),
+      groupInvites,
       getGroup: (id) => groupsById.get(id),
       membersOf: (groupId) => groupMembers.filter((m) => m.groupId === groupId),
       createGroup: (name) => thenReload(() => db.createGroup(name)),
@@ -633,6 +730,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         setProfile((p) => (p ? { ...p, displayName: name } : p));
       },
 
+      setMyPhoto: async (photo) => {
+        const id = requireUser();
+        const old = profile?.photoPath;
+        const photoPath = photo ? await uploadPhoto(id, photo.base64) : null;
+        await db.updateMyProfile(id, { photoPath }).catch(async (e: unknown) => {
+          if (photoPath) await deletePhoto(photoPath);
+          throw e;
+        });
+        if (old) await deletePhoto(old);
+        const [withLink] = await withPeoplePhotos<{ photoPath?: string; photoUri?: string }>(photoPath ? [{ photoPath }] : []);
+        setProfile((p) => (p ? { ...p, photoPath: photoPath ?? undefined, photoUri: withLink?.photoUri } : p));
+      },
+
       setDiscoverable: async (discoverable) => {
         const id = requireUser();
         await db.updateMyProfile(id, { discoverable });
@@ -671,6 +781,36 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         await db.reviewContent(item.kind, item.id, allow);
         setReviewCount((n) => Math.max(0, n - 1));
       },
+
+      requestsFor: (lovedOneId) => requestsTo(lovedOneId, 'pending'),
+      letInTo: (lovedOneId) => requestsTo(lovedOneId, 'allowed'),
+      // Who's let in decides who sees what (and what a reviewer looks at first), so it all loads again.
+      answerAccessRequest: (request, allow) => thenReload(() => db.answerAccessRequest(request.id, allow)),
+      reportRequest: (request, reason) => thenReload(() => db.reportRequest(request.id, reason)),
+      findLovedOnes: (query) => db.findLovedOnes(query).then(withPeoplePhotos),
+      lovedOneToAsk: async (id) => {
+        const found = await db.lovedOneToAsk(id);
+        return found ? (await withPeoplePhotos([found]))[0] : undefined;
+      },
+      askToSee: async (lovedOneId, howIKnewThem) => {
+        requireUser();
+        const result = await db.askToSee(lovedOneId, howIKnewThem);
+        // Already let in, or shared some other way: their page should show.
+        if (result.result === 'allowed' || result.result === 'shared') await refresh();
+        return result;
+      },
+
+      activity,
+      unreadActivity: userId ? unreadCount(activity, seenAt) : 0,
+      activitySeenAt: seenAt,
+      markActivitySeen: async () => {
+        if (!userId) return;
+        const at = await db.markActivitySeen().catch((e: unknown) => {
+          console.warn('Could not save when you looked at your activity', e);
+          return undefined;
+        });
+        setActivitySeenAt(at ?? Date.now());
+      },
     };
   }, [
     ready,
@@ -700,10 +840,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     groupIds,
     likesByTarget,
     commentsByTarget,
+    accessRequests,
+    activitySeenAt,
+    foundPhotos,
+    likes,
+    comments,
     refresh,
     requireUser,
     withPhotos,
     withPictures,
+    withPeoplePhotos,
   ]);
 
   return <StoreContext.Provider value={store}>{children}</StoreContext.Provider>;

@@ -1,12 +1,13 @@
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { useStore } from '../lib/store';
 import { cardStyle, colors, space } from '../lib/theme';
 import { Avatar } from './Avatar';
 import { openPerson } from './SharedBy';
 
 /**
- * Someone in a list of people: their initial, name and a note, with an action beside or below.
+ * Someone in a list of people: their photo (or initial), name and a note, with an action beside or below.
  * With `personId`, tapping them opens their profile.
  */
 export function PersonRow({
@@ -15,6 +16,7 @@ export function PersonRow({
   action,
   children,
   personId,
+  photoUri,
 }: {
   name: string;
   note?: string;
@@ -23,10 +25,13 @@ export function PersonRow({
   /** Shown underneath, like Accept and Decline. */
   children?: ReactNode;
   personId?: string;
+  /** Their photo, when it isn't the one the app knows for `personId`. */
+  photoUri?: string;
 }) {
+  const { photoOf } = useStore();
   const top = (
     <>
-      <Avatar lovedOne={{ name: name || '?' }} size={44} />
+      <Avatar lovedOne={{ name: name || '?', photoUri: photoUri ?? (personId ? photoOf(personId) : undefined) }} size={44} />
       <View style={{ flex: 1 }}>
         <Text style={styles.name}>{name || 'Someone'}</Text>
         {note ? <Text style={styles.note}>{note}</Text> : null}

@@ -9,6 +9,7 @@ import {
   detectTopics,
   feed,
   findAdvice,
+  isShared,
   lovedOnesToAddTo,
   matchesKind,
   visibleIsms,
@@ -267,4 +268,32 @@ test('the friends scope has what friends add, and what is shared with your group
   assert.deepEqual(shown('mine'), []);
   assert.deepEqual(shown('friends'), ['g', 'f']);
   assert.deepEqual(shown('everyone'), ['g', 'f', 'o']);
+});
+
+test('a page you were let in to see: the loved one, and what is shared like them or with everyone', () => {
+  const joe = { ...lovedOne('joe', 'other', 'friends'), letIn: true };
+  const likeJoe = ism('like', 'joe', 'other', []);
+  const forEveryone = ism('everyone', 'joe', 'other', [], 'x', { visibility: 'public' });
+  const forTheirFriends = ism('friends', 'joe', 'other', [], 'x', { visibility: 'friends' });
+  const private_ = ism('private', 'joe', 'other', [], 'x', { visibility: 'private', keepPrivate: true });
+  const all = [likeJoe, forEveryone, forTheirFriends, private_];
+  assert.equal(canSeeLovedOne(joe, me), true);
+  assert.equal(canSeeLovedOne({ ...joe, letIn: false }, me), false);
+  assert.equal(canContribute(joe, me), true);
+  assert.equal(canContribute({ ...joe, allowContributions: false }, me), false);
+  assert.deepEqual(visibleIsms(all, [joe], me, 'everyone').map((i) => i.id), ['like', 'everyone']);
+  // With your friends' and your groups', not only under "everyone".
+  assert.deepEqual(visibleIsms(all, [joe], me, 'friends').map((i) => i.id), ['like']);
+  assert.deepEqual(visibleIsms(all, [joe], me, 'mine').map((i) => i.id), []);
+  assert.deepEqual(feed([], [joe], me, 'friends').map((f) => f.id), ['loved-one-joe']);
+  // Nobody else gets in that way.
+  assert.equal(canSeeLovedOne({ ...joe, letIn: undefined }, stranger), false);
+});
+
+test('letting someone in shares a private loved one with them, so their memories get a look first', () => {
+  const sam = lovedOne('sam', ME, 'private');
+  const quote = ism('q', 'sam', ME, []);
+  assert.equal(isShared(quote, sam), false);
+  assert.equal(isShared(quote, { ...sam, othersLetIn: true }), true);
+  assert.equal(isShared({ ...quote, visibility: 'private', keepPrivate: true }, { ...sam, othersLetIn: true }), false);
 });

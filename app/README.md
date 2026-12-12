@@ -10,7 +10,9 @@ A mobile app for keeping the sayings — the "isms" — of people you've lost, a
 - **Likes and comments** – like (♥) any quote, story or loved one you can see, and comment on it. Each quote or story has its own page with its comments; loved ones have a comments page for kind words to their family. Whoever shared something can delete comments on it.
 - **Friends** – search for people by name, or (with permission) see which of your contacts use Isms, and send a friend request; they accept or decline. Friends see the loved ones you share with Friends. "Let people find me" in Settings turns off being found.
 - **Groups** – make a group, like your family, from the Friends tab, and share loved ones with it. Members invite their friends and people they find by name; each person invited joins or says no. Leaving (or being removed) makes what you shared with the group private again.
-- **Profiles** – tap a name to see what that person shares with you. Friends and people in your groups can open each other's profiles; "Public profile" in Settings opens yours to everyone.
+- **Profiles** – tap a name to see what that person shares with you. Friends and people in your groups can open each other's profiles; "Public profile" in Settings opens yours to everyone. Everyone can add a photo of themselves in Settings; it shows wherever their name does.
+- **Ask to see a page** – a loved one's family can turn on "Let people who knew them ask to see this page". Then "Find someone you knew" (on the Loved ones tab) finds them by name, showing just their name, years and photo, and you can ask, saying how you knew them. The family lets you in or says no (you're never told, and can't ask again); let in, you see the page like the people it's shared with. Requests go through the kindness review, and the family can report one.
+- **Activity** – the bell at the top lists what waits for your answer (friend requests, group invitations, people asking to see your loved ones' pages, memories to review) and what happened lately (comments, likes and memories added to what you shared, accepted friend requests, pages you were let in to), with what's new since you last looked.
 - **Kindness review** – shared quotes, stories, loved ones and comments whose words might hurt someone wait for a reviewer before anyone else sees them, and anyone can report something shared. Reviewers allow or remove them on the Review screen.
 - **Mine / Friends / Everyone** – every screen can show just your own loved ones, add your friends' and your groups', or also what other families shared with everyone. Set your default in Settings (⚙).
 - **Accounts** – sign in with email (and Google, Apple or Facebook once they're switched on) so memories are kept safe online.
@@ -39,6 +41,8 @@ Expo (React Native) + Expo Router, TypeScript.
 | --- | --- |
 | `src/app/(tabs)/` | Home, Ask, Browse, Loved ones, Friends |
 | `src/app/settings.tsx` | Settings, opened from the ⚙ button |
+| `src/app/activity.tsx`, `src/lib/activity.ts` | Your activity, opened from the bell, and working it out from what's loaded |
+| `src/app/find.tsx`, `src/components/AskToSee.tsx`, `src/components/AccessRequests.tsx` | Finding someone you knew and asking to see their page; answering requests to see yours |
 | `src/app/review.tsx` | The reviewers' list of held and reported memories |
 | `src/app/loved-one/` | A loved one's page, their comments, inviting people to add memories, and the add/edit form |
 | `src/app/ism/` | A quote or story with its comments (`[id].tsx`), and the add/edit form |
@@ -65,8 +69,7 @@ Expo (React Native) + Expo Router, TypeScript.
 ## What's next
 
 - Several family members adding to the same loved one, instead of each keeping their own.
-- Notifications for friend requests, group invitations, comments, likes and things waiting for review.
-- Profile photos for people (loved ones already have theirs).
+- Phone notifications (push), for what the bell already lists.
 - A smarter kindness check (an AI model instead of a word list), so fewer harmless memories wait for review.
 - Loading shared memories a page at a time once there are many.
 - Voice recordings, reminders on birthdays and anniversaries, and smarter matching for "Ask".

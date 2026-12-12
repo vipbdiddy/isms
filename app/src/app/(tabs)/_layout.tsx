@@ -1,6 +1,6 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Tabs, router } from 'expo-router';
-import { Pressable, useWindowDimensions, type ColorValue } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions, type ColorValue } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Logo } from '../../components/Logo';
@@ -19,16 +19,36 @@ function HomeTitle() {
   return <Logo height={width >= 768 ? 54 : 46} />;
 }
 
-function SettingsButton() {
+/** Your activity, with how many things are new or waiting for you; then Settings. */
+function HeaderButtons() {
+  const { userId, unreadActivity } = useStore();
+  const shown = unreadActivity > 99 ? '99+' : String(unreadActivity);
   return (
-    <Pressable
-      onPress={() => router.push('/settings')}
-      hitSlop={12}
-      style={{ paddingHorizontal: 16 }}
-      accessibilityRole="button"
-      accessibilityLabel="Settings">
-      <Ionicons name="settings-outline" size={22} color={colors.ink} />
-    </Pressable>
+    <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+      {userId ? (
+        <Pressable
+          onPress={() => router.push('/activity')}
+          hitSlop={12}
+          style={{ paddingLeft: 16, paddingRight: 8 }}
+          accessibilityRole="button"
+          accessibilityLabel={unreadActivity ? `Activity, ${unreadActivity} new` : 'Activity'}>
+          <Ionicons name={unreadActivity ? 'notifications' : 'notifications-outline'} size={22} color={colors.ink} />
+          {unreadActivity ? (
+            <View style={local.badge}>
+              <Text style={local.badgeText}>{shown}</Text>
+            </View>
+          ) : null}
+        </Pressable>
+      ) : null}
+      <Pressable
+        onPress={() => router.push('/settings')}
+        hitSlop={12}
+        style={{ paddingLeft: 8, paddingRight: 16 }}
+        accessibilityRole="button"
+        accessibilityLabel="Settings">
+        <Ionicons name="settings-outline" size={22} color={colors.ink} />
+      </Pressable>
+    </View>
   );
 }
 
@@ -44,7 +64,7 @@ export default function TabsLayout() {
         headerStyle: { backgroundColor: colors.background },
         headerTitleStyle: { color: colors.ink, fontWeight: '700' },
         headerShadowVisible: false,
-        headerRight: SettingsButton,
+        headerRight: HeaderButtons,
         tabBarActiveTintColor: colors.accent,
         tabBarInactiveTintColor: colors.muted,
         // A little taller than the default, so the labels have room; the phone's own bottom edge comes on top.
@@ -85,3 +105,19 @@ export default function TabsLayout() {
     </Tabs>
   );
 }
+
+const local = StyleSheet.create({
+  badge: {
+    position: 'absolute',
+    top: -6,
+    right: 0,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    backgroundColor: colors.accent,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeText: { color: '#fff', fontSize: 11, fontWeight: '700' },
+});

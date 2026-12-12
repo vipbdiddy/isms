@@ -1,6 +1,7 @@
 import { router } from 'expo-router';
 import { RefreshControl, ScrollView, Text } from 'react-native';
 
+import { FindSomeoneButton } from '../../components/AskToSee';
 import { LovedOneRow } from '../../components/LovedOneRow';
 import { Button, Empty, styles } from '../../components/ui';
 import { canSee, canSeeLovedOne, sharedWithMyGroup } from '../../lib/advice';
@@ -26,6 +27,7 @@ export default function People() {
       contentContainerStyle={styles.content}
       refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} tintColor={colors.accent} />}>
       <Button title={userId ? 'Add a loved one' : 'Sign in to add a loved one'} icon="add" onPress={add} />
+      {userId ? <FindSomeoneButton /> : null}
 
       <Text style={styles.subheading}>Yours</Text>
       {mine.length === 0 ? (
